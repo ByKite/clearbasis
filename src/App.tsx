@@ -177,12 +177,24 @@ export function App() {
   }
 
   function handleExportCsv() {
-    const url = `/api/wallet/${encodeURIComponent(walletAddress)}/export.csv?currency=${currency}&method=${method}`;
+    if (!digest || loading || isStale) return;
+    const url = `/api/wallet/${encodeURIComponent(digest.wallet)}/export.csv?currency=${digest.currency}&method=${digest.accountingMethod}`;
     window.location.href = url;
-    toast.success(`Downloading ${method} tax CSV (${currency})`);
+    toast.success(`Downloading ${digest.accountingMethod} statement CSV (${digest.currency})`);
   }
 
+  const isStale = Boolean(
+    digest &&
+      (digest.wallet !== walletAddress ||
+        digest.currency !== currency ||
+        digest.accountingMethod !== method),
+  );
   const sym = digest?.currencySymbol || '$';
+  const displayedCurrency = digest?.currency || currency;
+  const displayedMethod = digest?.accountingMethod || method;
+  const historyDegraded = Boolean(
+    digest?.rpcDegradedNotes?.some((n) => /history unavailable/i.test(n)),
+  );
 
   return (
     <div className="flex min-h-screen flex-col bg-[#faf9f7] text-[#18181b]">
@@ -298,10 +310,10 @@ export function App() {
                 })}
               </div>
             </div>
-            <p className="mt-1 mb-0 truncate text-[13px] text-[#52525b]">
+            <p className="mt-1 mb-0 text-[13px] text-[#52525b]">
               {digest
                 ? digest.digestSentence
-                : 'Paste any Solana address to translate raw transactions into your home currency with CoinGecko historical prices.'}
+                : 'Paste any Solana address to translate recent transactions into your home currency with CoinGecko historical prices.'}
             </p>
           </div>
 
@@ -309,6 +321,7 @@ export function App() {
             <div
               role="group"
               aria-label="Cost basis method"
+              title="FIFO matches earliest in-window lots first; Avg Cost blends in-window purchase costs"
               className="inline-flex rounded-md border border-[#e7e5e4] bg-[#ffffff] p-0.5 text-[12px]"
             >
               {(['FIFO', 'AVG'] as AccountingMethod[]).map((m) => (
@@ -330,11 +343,11 @@ export function App() {
             <button
               type="button"
               onClick={handleExportCsv}
-              disabled={!digest}
+              disabled={!digest || loading || isStale}
               className="pressable inline-flex items-center gap-1.5 rounded-md bg-[#047857] px-3.5 py-1.5 text-[13px] font-medium text-[#ffffff] hover:bg-[#065f46] disabled:opacity-50"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>Export Tax CSV</span>
+              <span>Export Statement CSV</span>
             </button>
           </div>
         </section>
@@ -363,8 +376,41 @@ export function App() {
         </form>
 
         {errorMsg && (
-          <div className="mb-4 rounded-md border border-[#d6d3d1] bg-[#ffffff] px-4 py-3 text-[13px] text-[#18181b]">
-            {errorMsg}
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-md border border-[#d6d3d1] bg-[#ffffff] px-4 py-3 text-[13px] text-[#18181b]">
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              onClick={() => loadDigest(walletAddress, currency, method, { refresh: true })}
+              className="pressable shrink-0 rounded border border-[#d6d3d1] px-2.5 py-1 text-[12px] font-medium hover:bg-[#f4f2ee]"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {digest && (digest.rpcDegradedNotes.length > 0 || digest.summary.txSkippedCount > 0 || isStale) && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#e7e5e4] bg-[#ffffff] px-4 py-2 text-[12px] text-[#52525b]">
+            <span>
+              {isStale
+                ? `Updating statement for ${shortAddr(walletAddress)} (${currency}, ${method}) — showing previous result until ready.`
+                : [
+                    ...digest.rpcDegradedNotes,
+                    digest.summary.txSkippedCount > 0
+                      ? `${digest.summary.txSkippedCount} of ${digest.summary.txScannedCount} recent transactions could not be fetched from public RPC.`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+            </span>
+            {!isStale && (
+              <button
+                type="button"
+                onClick={() => loadDigest(walletAddress, currency, method, { refresh: true })}
+                className="pressable font-medium text-[#18181b] underline-offset-4 hover:underline"
+              >
+                Retry live fetch
+              </button>
+            )}
           </div>
         )}
 
@@ -377,20 +423,27 @@ export function App() {
             <div className="grid grid-cols-1 gap-4 border-b border-[#e7e5e4] bg-[#fcfbf9] px-5 py-3.5 sm:grid-cols-3 sm:divide-x sm:divide-[#e7e5e4]">
               <div>
                 <div className="text-[11px] font-medium tracking-[0.02em] text-[#71717a] uppercase">
-                  Clean Balance ({digest.currency})
+                  {digest.summary.balanceCoverageIncomplete
+                    ? `Quoted Balance (${digest.currency}, Partial)`
+                    : `Clean Balance (${digest.currency})`}
                 </div>
                 <div className="mt-0.5 font-mono-num text-[21px] font-semibold tracking-[-0.02em] text-[#18181b]">
                   {fmtMoney(digest.summary.totalPortfolioFiat, sym, digest.currency)}
                 </div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-[#71717a]">
-                  <span>{digest.summary.verifiedTokenCount} verified</span>
+                  <span>{digest.summary.verifiedTokenCount} quoted</span>
                   <button
                     type="button"
                     onClick={() => setSpamOpen(true)}
                     className="inline-flex items-center gap-1 font-medium text-[#18181b] underline-offset-4 hover:underline"
                   >
                     <ShieldCheck className="h-3.5 w-3.5 text-[#047857]" />
-                    <span>{digest.summary.hiddenSpamCount} spam/dust hidden</span>
+                    <span>
+                      {digest.summary.hiddenSpamCount} hidden
+                      {digest.summary.unqueriedHoldingsCount > 0
+                        ? ` · ${digest.summary.unqueriedHoldingsCount} not queried`
+                        : ''}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -462,7 +515,20 @@ export function App() {
                 ) : digest && digest.entries.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-16 text-center text-[#71717a]">
-                      No recent confirmed transactions found for {shortAddr(walletAddress)}. Try one of the live wallets above.
+                      {historyDegraded ? (
+                        <div className="space-y-2">
+                          <div>Solana RPC could not return transaction history for {shortAddr(digest.wallet)}.</div>
+                          <button
+                            type="button"
+                            onClick={() => loadDigest(walletAddress, currency, method, { refresh: true })}
+                            className="pressable rounded-md border border-[#d6d3d1] bg-[#ffffff] px-3 py-1.5 text-[12px] font-medium text-[#18181b] hover:bg-[#f4f2ee]"
+                          >
+                            Retry history lookup
+                          </button>
+                        </div>
+                      ) : (
+                        <>No recent confirmed transactions found for {shortAddr(digest.wallet)}. Try one of the live wallets above.</>
+                      )}
                     </td>
                   </tr>
                 ) : (
@@ -481,14 +547,14 @@ export function App() {
                           {entry.plainTitle}
                         </div>
                         <div className="mt-0.5 font-mono-num text-[11px] text-[#71717a]">
-                          Fee {fmtMoney(entry.feeFiat, sym, currency)}
+                          Fee {fmtMoney(entry.feeFiat, sym, displayedCurrency)}
                         </div>
                       </th>
                       <td className="whitespace-nowrap text-right font-mono-num text-[13px] font-medium text-[#18181b]">
-                        {fmtMoney(entry.valueThenFiat, sym, currency)}
+                        {fmtMoney(entry.valueThenFiat, sym, displayedCurrency)}
                       </td>
                       <td className="whitespace-nowrap text-right font-mono-num text-[13px] text-[#52525b]">
-                        {fmtMoney(entry.valueTodayFiat, sym, currency)}
+                        {fmtMoney(entry.valueTodayFiat, sym, displayedCurrency)}
                         {entry.driftPct !== null && (
                           <div className="text-[11px] text-[#71717a]">
                             {entry.driftPct > 0 ? '+' : ''}
@@ -533,9 +599,9 @@ export function App() {
 
       <ReceiptDrawer
         entry={selectedEntry}
-        currency={currency}
+        currency={displayedCurrency}
         currencySymbol={sym}
-        method={method}
+        method={displayedMethod}
         onClose={() => setSelectedEntry(null)}
       />
 
@@ -544,7 +610,8 @@ export function App() {
         onOpenChange={setSpamOpen}
         verifiedHoldings={digest?.holdings || []}
         hiddenSpamOrDust={digest?.hiddenSpamOrDust || []}
-        currency={currency}
+        unqueriedHoldings={digest?.unqueriedHoldings || []}
+        currency={displayedCurrency}
         currencySymbol={sym}
       />
 

@@ -10,10 +10,13 @@ interface ReceiptDrawerProps {
   onClose: () => void;
 }
 
-function fmtMoney(val: number | null, sym: string, fiat: FiatCode) {
+function fmtMoney(val: number | null, sym: string, fiat: FiatCode, unitPrice = false) {
   if (val === null || !Number.isFinite(val)) return 'Unpriced';
   const sign = val < 0 ? '−' : '';
   const abs = Math.abs(val);
+  if (unitPrice && abs > 0 && abs < 0.01) {
+    return `${sign}${sym}${abs.toFixed(6).replace(/0+$/, '')}`;
+  }
   const digits = fiat === 'JPY' ? 0 : abs > 0 && abs < 0.01 ? 4 : 2;
   return `${sign}${sym}${abs.toLocaleString('en-US', {
     minimumFractionDigits: digits,
@@ -119,7 +122,7 @@ export function ReceiptDrawer({
                                 <div>
                                   Historical unit price:{' '}
                                   <span className="font-mono-num text-[#18181b]">
-                                    {fmtMoney(leg.historicalPriceFiat, currencySymbol, currency)}
+                                    {fmtMoney(leg.historicalPriceFiat, currencySymbol, currency, true)}
                                   </span>{' '}
                                   ({leg.timestampDeltaMinutes} min from block time)
                                 </div>
@@ -149,9 +152,17 @@ export function ReceiptDrawer({
                     </div>
                     {entry.proceedsFiat !== null && (
                       <div className="flex items-baseline justify-between gap-3">
-                        <dt className="text-[#71717a]">Disposal proceeds</dt>
+                        <dt className="text-[#71717a]">Total disposal value</dt>
                         <dd className="m-0 font-mono-num text-[#18181b]">
                           {fmtMoney(entry.proceedsFiat, currencySymbol, currency)}
+                        </dd>
+                      </div>
+                    )}
+                    {entry.matchedProceedsFiat !== null && (
+                      <div className="flex items-baseline justify-between gap-3">
+                        <dt className="text-[#71717a]">Matched proceeds</dt>
+                        <dd className="m-0 font-mono-num text-[#18181b]">
+                          {fmtMoney(entry.matchedProceedsFiat, currencySymbol, currency)}
                         </dd>
                       </div>
                     )}

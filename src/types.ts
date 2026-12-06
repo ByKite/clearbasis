@@ -59,6 +59,8 @@ export interface LedgerEntry {
   driftPct: number | null;
   proceedsUsd: number | null;
   proceedsFiat: number | null;
+  matchedProceedsUsd: number | null;
+  matchedProceedsFiat: number | null;
   costBasisUsd: number | null;
   costBasisFiat: number | null;
   realizedGainLossUsd: number | null;
@@ -90,6 +92,8 @@ export interface WalletDigestResponse {
     totalPortfolioFiat: number | null;
     verifiedTokenCount: number;
     hiddenSpamCount: number;
+    unqueriedHoldingsCount: number;
+    balanceCoverageIncomplete: boolean;
     txScannedCount: number;
     txParsedCount: number;
     txSkippedCount: number;
@@ -105,6 +109,7 @@ export interface WalletDigestResponse {
   };
   holdings: HoldingRow[];
   hiddenSpamOrDust: HoldingRow[];
+  unqueriedHoldings: HoldingRow[];
   entries: LedgerEntry[];
   rpcDegradedNotes: string[];
   attribution: string;

@@ -122,6 +122,7 @@ export async function getWalletDataBundle(address, { forceRefresh = false } = {}
   const bundle = {
     chainSnapshot,
     tokenMap,
+    queriedMints: new Set(mintsToPrice),
     seriesByMint,
     fxRates: fxData.fx,
     solPriceUsd: fxData.solPriceUsd,
@@ -187,6 +188,7 @@ export function createApp() {
         fxRates: bundle.fxRates,
         fiatCode: currency,
         method,
+        queriedMints: bundle.queriedMints,
       });
 
       return c.json({
@@ -200,7 +202,7 @@ export function createApp() {
         },
       });
     } catch (err) {
-      const status = err?.status === 400 ? 400 : 502;
+      const status = err?.status === 400 ? 400 : err?.status === 503 ? 503 : 502;
       return c.json(
         {
           error: err instanceof Error ? err.message : 'Unable to analyze wallet right now.',
@@ -224,6 +226,7 @@ export function createApp() {
         fxRates: bundle.fxRates,
         fiatCode: currency,
         method,
+        queriedMints: bundle.queriedMints,
       });
       const csv = buildTaxCsv(ledger);
       const short = address.slice(0, 6);
@@ -234,7 +237,7 @@ export function createApp() {
       );
       return c.body(csv);
     } catch (err) {
-      const status = err?.status === 400 ? 400 : 502;
+      const status = err?.status === 400 ? 400 : err?.status === 503 ? 503 : 502;
       return c.json({ error: err instanceof Error ? err.message : 'Export failed' }, status);
     }
   });
