@@ -6,6 +6,7 @@ export interface CuratedWallet {
   label: string;
   shortNote: string;
   address: string;
+  domain?: string | null;
 }
 
 export interface HoldingRow {
@@ -38,6 +39,7 @@ export interface MovementLeg {
   matchedTimestampSec: number | null;
   timestampDeltaMinutes: number | null;
   priceSource: string | null;
+  priceGranularity?: 'hourly' | 'daily' | null;
   pricingStatus: 'VERIFIED_HISTORICAL' | 'UNPRICED';
 }
 
@@ -46,7 +48,9 @@ export interface LedgerEntry {
   blockTime: number;
   timestampIso: string | null;
   kind: 'SWAP' | 'RECEIVE' | 'SEND' | 'CONTRACT' | 'FAILED';
+  venueLabel?: string | null;
   plainTitle: string;
+  plainSummary?: string;
   inflows: MovementLeg[];
   outflows: MovementLeg[];
   feeSol: number;
@@ -82,6 +86,7 @@ export interface ProofItem {
 
 export interface WalletDigestResponse {
   wallet: string;
+  resolvedDomain?: string | null;
   currency: FiatCode;
   currencySymbol: string;
   fxRateFromUsd: number;
@@ -94,6 +99,8 @@ export interface WalletDigestResponse {
     hiddenSpamCount: number;
     unqueriedHoldingsCount: number;
     balanceCoverageIncomplete: boolean;
+    historyDegraded?: boolean;
+    isPartialWindow?: boolean;
     txScannedCount: number;
     txParsedCount: number;
     txSkippedCount: number;
@@ -105,6 +112,7 @@ export interface WalletDigestResponse {
     realizedGainLossFiat: number | null;
     realizedMatchedCount: number;
     preWindowDisposalCount: number;
+    holdingsUnavailableCount?: number;
     unpricedTxCount: number;
   };
   holdings: HoldingRow[];
@@ -117,6 +125,8 @@ export interface WalletDigestResponse {
   meta: {
     generatedAt: string;
     fromWalletCache: boolean;
+    staleFallback?: boolean;
+    revalidating?: boolean;
     proofs: ProofItem[];
     attribution: string;
     attributionUrl: string;

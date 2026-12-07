@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
   Database,
@@ -26,22 +26,26 @@ const DEFAULT_SAMPLES: CuratedWallet[] = [
     label: 'Everyday Swapper',
     shortNote: 'Live SOL / SPL swaps',
     address: 'wgmixMf9HcAgxePAN8BFYrxBHEQAyZxyvj8neEnagxp',
+    domain: null,
   },
   {
     id: 'toly',
     label: 'toly.sol',
     shortNote: '1,000+ spam tokens filtered',
     address: '86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY',
+    domain: 'toly.sol',
   },
   {
     id: 'defi',
     label: 'DeFi Wallet',
     shortNote: 'Recent Solana DEX activity',
     address: 'FYJhrFW4mBnMk8BcrpsR8sgXhDcFV2wtWoyENcZBjVq8',
+    domain: null,
   },
 ];
 
 const FIATS: FiatCode[] = ['USD', 'EUR', 'GBP', 'JPY', 'SGD'];
+type FilterMode = 'ALL' | 'REALIZED' | 'FLAGGED';
 
 declare global {
   interface Window {
@@ -85,17 +89,88 @@ function shortAddr(addr: string) {
   return `${addr.slice(0, 5)}…${addr.slice(-4)}`;
 }
 
+function isRealizedEntry(entry: LedgerEntry) {
+  return entry.basisStatus === 'REALIZED' || entry.basisStatus === 'PARTIAL_WINDOW';
+}
+
+function isFlaggedEntry(entry: LedgerEntry) {
+  return (
+    entry.basisStatus === 'PRE_WINDOW_HOLDING' ||
+    entry.basisStatus === 'PARTIAL_WINDOW' ||
+    entry.basisStatus === 'HOLDINGS_UNAVAILABLE' ||
+    entry.basisStatus === 'UNPRICED' ||
+    entry.basisStatus === 'TRANSFER_IN' ||
+    entry.basisStatus === 'TRANSFER_OUT' ||
+    entry.basisStatus === 'FAILED'
+  );
+}
+
+function renderBasisNote(entry: LedgerEntry) {
+  if (entry.kind === 'FAILED') {
+    return <span className="text-[#71717a]">{entry.basisNote}</span>;
+  }
+  if (entry.basisStatus === 'REALIZED' && entry.realizedGainLossFiat !== null) {
+    const marker = ' realized ';
+    const idx = entry.basisNote.indexOf(marker);
+    const amountTone =
+      entry.realizedGainLossFiat > 0
+        ? 'text-[#047857]'
+        : entry.realizedGainLossFiat < 0
+          ? 'text-[#b91c1c]'
+          : 'text-[#52525b]';
+    if (idx !== -1) {
+      const prefix = entry.basisNote.slice(0, idx + marker.length);
+      const amount = entry.basisNote.slice(idx + marker.length);
+      return (
+        <>
+          <span className="text-[#52525b]">{prefix}</span>
+          <span className={`font-mono-num font-medium ${amountTone}`}>{amount}</span>
+        </>
+      );
+    }
+    return <span className={`font-medium ${amountTone}`}>{entry.basisNote}</span>;
+  }
+  return <span className="text-[#52525b]">{entry.basisNote}</span>;
+}
+
+function readInitialUrlState() {
+  if (typeof window === 'undefined') {
+    return {
+      wallet: DEFAULT_SAMPLES[0].address,
+      currency: 'USD' as FiatCode,
+      method: 'FIFO' as AccountingMethod,
+      tx: null as string | null,
+    };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawWallet = params.get('wallet')?.trim();
+  const rawCurrency = params.get('currency')?.trim().toUpperCase() as FiatCode | undefined;
+  const rawMethod = params.get('method')?.trim().toUpperCase();
+  const rawTx = params.get('tx')?.trim() || null;
+
+  return {
+    wallet: rawWallet || DEFAULT_SAMPLES[0].address,
+    currency: rawCurrency && FIATS.includes(rawCurrency) ? rawCurrency : 'USD',
+    method: rawMethod === 'AVG' ? ('AVG' as AccountingMethod) : ('FIFO' as AccountingMethod),
+    tx: rawTx,
+  };
+}
+
 export function App() {
-  const [walletAddress, setWalletAddress] = useState<string>(DEFAULT_SAMPLES[0].address);
-  const [inputAddress, setInputAddress] = useState<string>(DEFAULT_SAMPLES[0].address);
-  const [currency, setCurrency] = useState<FiatCode>('USD');
-  const [method, setMethod] = useState<AccountingMethod>('FIFO');
+  const initial = useMemo(() => readInitialUrlState(), []);
+
+  const [walletAddress, setWalletAddress] = useState<string>(initial.wallet);
+  const [inputAddress, setInputAddress] = useState<string>(initial.wallet);
+  const [currency, setCurrency] = useState<FiatCode>(initial.currency);
+  const [method, setMethod] = useState<AccountingMethod>(initial.method);
+  const [filterMode, setFilterMode] = useState<FilterMode>('ALL');
 
   const [digest, setDigest] = useState<WalletDigestResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [selectedEntry, setSelectedEntry] = useState<LedgerEntry | null>(null);
+  // Store only signature so currency/method switches always derive fresh values from current digest (P1-C)
+  const [selectedSignature, setSelectedSignature] = useState<string | null>(initial.tx);
   const [spamOpen, setSpamOpen] = useState<boolean>(false);
   const [proofOpen, setProofOpen] = useState<boolean>(false);
 
@@ -152,55 +227,124 @@ export function App() {
     return () => abortRef.current?.abort();
   }, [walletAddress, currency, method, loadDigest]);
 
+  // Bidirectional URL deep-link sync (?wallet=...&currency=...&method=...&tx=...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const qs = new URLSearchParams();
+    qs.set('wallet', walletAddress);
+    qs.set('currency', currency);
+    qs.set('method', method);
+    if (selectedSignature) {
+      qs.set('tx', selectedSignature);
+    }
+    const nextUrl = `${window.location.pathname}?${qs.toString()}`;
+    window.history.replaceState(null, '', nextUrl);
+  }, [walletAddress, currency, method, selectedSignature]);
+
+  function selectWallet(nextWallet: string) {
+    const cleaned = nextWallet.trim();
+    if (!cleaned) return;
+    setInputAddress(cleaned);
+    if (cleaned.toLowerCase() !== walletAddress.trim().toLowerCase()) {
+      setSelectedSignature(null);
+      setFilterMode('ALL');
+    }
+    setWalletAddress(cleaned);
+  }
+
   function handleSubmitWallet(e: React.FormEvent) {
     e.preventDefault();
-    const cleaned = inputAddress.trim();
-    if (!cleaned) return;
-    setWalletAddress(cleaned);
+    selectWallet(inputAddress);
   }
 
   async function handleConnectBrowserWallet() {
     const provider = window.phantom?.solana || window.solana;
     if (!provider?.connect) {
-      toast.info('No Solana browser wallet detected. Paste any Solana address above to view its statement.');
+      toast.info(
+        'No Solana browser wallet detected. Paste any Solana address or .sol domain above to view its statement.',
+      );
       return;
     }
     try {
       const res = await provider.connect();
       const pubkey = res.publicKey.toString();
-      setInputAddress(pubkey);
-      setWalletAddress(pubkey);
+      selectWallet(pubkey);
       toast.success(`Connected ${shortAddr(pubkey)}`);
     } catch {
       toast.error('Wallet connection cancelled');
     }
   }
 
+  const matchesWallet = Boolean(
+    digest &&
+      (digest.wallet === walletAddress.trim() ||
+        (digest.resolvedDomain &&
+          digest.resolvedDomain.toLowerCase() === walletAddress.trim().toLowerCase())),
+  );
+
+  const isStale = Boolean(
+    digest && (!matchesWallet || digest.currency !== currency || digest.accountingMethod !== method),
+  );
+
   function handleExportCsv() {
     if (!digest || loading || isStale) return;
-    const url = `/api/wallet/${encodeURIComponent(digest.wallet)}/export.csv?currency=${digest.currency}&method=${digest.accountingMethod}`;
+    const target = digest.resolvedDomain || digest.wallet;
+    const url = `/api/wallet/${encodeURIComponent(target)}/export.csv?currency=${digest.currency}&method=${digest.accountingMethod}`;
     window.location.href = url;
     toast.success(`Downloading ${digest.accountingMethod} statement CSV (${digest.currency})`);
   }
 
-  const isStale = Boolean(
-    digest &&
-      (digest.wallet !== walletAddress ||
-        digest.currency !== currency ||
-        digest.accountingMethod !== method),
-  );
+  const selectedEntry = useMemo(() => {
+    if (!selectedSignature || !digest || !matchesWallet) return null;
+    return digest.entries.find((e) => e.signature === selectedSignature) ?? null;
+  }, [selectedSignature, digest, matchesWallet]);
+
   const sym = digest?.currencySymbol || '$';
   const displayedCurrency = digest?.currency || currency;
   const displayedMethod = digest?.accountingMethod || method;
+
+  // P1-B: Detect full history degradation even when signatures returned but 0 transactions parsed
   const historyDegraded = Boolean(
-    digest?.rpcDegradedNotes?.some((n) => /history unavailable/i.test(n)),
+    digest &&
+      (digest.summary.historyDegraded ||
+        (digest.summary.txScannedCount > 0 &&
+          digest.summary.txParsedCount === 0 &&
+          digest.summary.txSkippedCount > 0) ||
+        digest.rpcDegradedNotes.some((n) => /history unavailable/i.test(n))),
   );
+
+  const allEntries = digest?.entries || [];
+  const realizedCount = useMemo(() => allEntries.filter(isRealizedEntry).length, [allEntries]);
+  const flaggedCount = useMemo(() => allEntries.filter(isFlaggedEntry).length, [allEntries]);
+
+  const visibleEntries = useMemo(() => {
+    if (filterMode === 'REALIZED') return allEntries.filter(isRealizedEntry);
+    if (filterMode === 'FLAGGED') return allEntries.filter(isFlaggedEntry);
+    return allEntries;
+  }, [allEntries, filterMode]);
+
+  const receiptShareUrl = useMemo(() => {
+    if (typeof window === 'undefined' || !selectedEntry || !digest) return '';
+    const qs = new URLSearchParams({
+      wallet: digest.resolvedDomain || digest.wallet,
+      currency: digest.currency,
+      method: digest.accountingMethod,
+      tx: selectedEntry.signature,
+    });
+    return `${window.location.origin}${window.location.pathname}?${qs.toString()}`;
+  }, [selectedEntry, digest]);
+
+  const walletDisplayLabel = digest
+    ? digest.resolvedDomain
+      ? `${digest.resolvedDomain} · ${shortAddr(digest.wallet)}`
+      : shortAddr(digest.wallet)
+    : shortAddr(walletAddress);
 
   return (
     <div className="flex min-h-screen flex-col bg-[#faf9f7] text-[#18181b]">
       <Toaster position="bottom-right" />
 
-      {/* Clean Single-Row Top Bar with Integrated Wallet Lookup */}
+      {/* Clean Single-Row Top Bar with Integrated Wallet & .sol Lookup */}
       <header className="sticky top-0 z-30 border-b border-[#e7e5e4] bg-[#faf9f7]/95 backdrop-blur-sm">
         <div className="mx-auto flex min-h-[54px] max-w-[1160px] flex-wrap items-center justify-between gap-2.5 px-5 py-2">
           <div className="flex items-center gap-4">
@@ -211,17 +355,17 @@ export function App() {
               </span>
             </div>
 
-            <form onSubmit={handleSubmitWallet} className="hidden items-center gap-1.5 md:flex">
+            <form onSubmit={handleSubmitWallet} className="no-print hidden items-center gap-1.5 md:flex">
               <label htmlFor="wallet-address-input" className="sr-only">
-                Solana wallet address
+                Solana wallet address or .sol domain
               </label>
               <input
                 id="wallet-address-input"
                 type="text"
                 value={inputAddress}
                 onChange={(e) => setInputAddress(e.target.value)}
-                placeholder="Paste any Solana wallet address..."
-                className="w-[310px] rounded-md border border-[#e7e5e4] bg-[#ffffff] px-2.5 py-1.5 font-mono-num text-[12px] text-[#18181b] placeholder:text-[#a1a1aa] lg:w-[360px]"
+                placeholder="Paste Solana address or .sol domain..."
+                className="w-[300px] rounded-md border border-[#e7e5e4] bg-[#ffffff] px-2.5 py-1.5 font-mono-num text-[12px] text-[#18181b] placeholder:text-[#a1a1aa] lg:w-[350px]"
               />
               <button
                 type="submit"
@@ -234,7 +378,7 @@ export function App() {
             </form>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="no-print flex items-center gap-2">
             {/* Fiat Selector */}
             <div
               role="group"
@@ -265,39 +409,29 @@ export function App() {
               <Wallet className="h-3.5 w-3.5 text-[#52525b]" />
               <span>Connect</span>
             </button>
-
-            <a
-              href="https://www.coingecko.com/en/api"
-              target="_blank"
-              rel="noreferrer"
-              className="hidden items-center gap-1 text-[12px] text-[#71717a] hover:text-[#18181b] xl:inline-flex"
-            >
-              <span>Data by CoinGecko API</span>
-              <ExternalLink className="h-3 w-3" />
-            </a>
           </div>
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-[1160px] flex-1 px-5 py-4">
-        {/* Compact Statement Title & Action Strip (Distilled: keeps primary statement high above the fold) */}
+        {/* Compact Statement Title & Action Strip */}
         <section className="mb-3.5 flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
           <div className="min-w-0">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h1 className="m-0 text-[22px] font-semibold leading-[1.2] tracking-[-0.03em] text-[#18181b]">
                 Plain-English Wallet Statement
               </h1>
-              <div className="flex flex-wrap items-center gap-1 text-[12px]">
+              <div className="no-print flex flex-wrap items-center gap-1 text-[12px]">
                 {DEFAULT_SAMPLES.map((sample) => {
-                  const active = walletAddress === sample.address;
+                  const active =
+                    walletAddress === sample.address ||
+                    (sample.domain && walletAddress.toLowerCase() === sample.domain) ||
+                    digest?.wallet === sample.address;
                   return (
                     <button
                       key={sample.id}
                       type="button"
-                      onClick={() => {
-                        setInputAddress(sample.address);
-                        setWalletAddress(sample.address);
-                      }}
+                      onClick={() => selectWallet(sample.domain || sample.address)}
                       className={`pressable rounded px-2 py-0.5 ${
                         active
                           ? 'bg-[#18181b] font-medium text-[#ffffff]'
@@ -311,13 +445,25 @@ export function App() {
               </div>
             </div>
             <p className="mt-1 mb-0 text-[13px] text-[#52525b]">
+              {digest?.resolvedDomain && (
+                <span className="mr-1.5 font-mono-num font-medium text-[#18181b]">
+                  {digest.resolvedDomain} · {shortAddr(digest.wallet)} —
+                </span>
+              )}
               {digest
                 ? digest.digestSentence
-                : 'Paste any Solana address to translate recent transactions into your home currency with CoinGecko historical prices.'}
+                : 'Paste any Solana address or .sol domain to translate recent transactions into your home currency with CoinGecko historical prices.'}
             </p>
+            {/* Print-only metadata strip */}
+            {digest && (
+              <div className="print-only mt-1 hidden font-mono-num text-[11px] text-[#52525b]">
+                Wallet: {digest.resolvedDomain ? `${digest.resolvedDomain} (${digest.wallet})` : digest.wallet} ·{' '}
+                {digest.currency} · {digest.accountingMethod} · Snapshot {new Date(digest.meta.generatedAt).toUTCString().replace('GMT', 'UTC')}
+              </div>
+            )}
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="no-print flex shrink-0 flex-wrap items-center gap-2">
             <div
               role="group"
               aria-label="Cost basis method"
@@ -352,17 +498,17 @@ export function App() {
           </div>
         </section>
 
-        {/* Mobile Wallet Input (md+ lives inline in the top bar) */}
-        <form onSubmit={handleSubmitWallet} className="mb-3.5 flex items-center gap-2 md:hidden">
+        {/* Mobile Wallet & .sol Input (md+ lives inline in the top bar) */}
+        <form onSubmit={handleSubmitWallet} className="no-print mb-3.5 flex items-center gap-2 md:hidden">
           <label htmlFor="wallet-address-input-mobile" className="sr-only">
-            Solana wallet address
+            Solana wallet address or .sol domain
           </label>
           <input
             id="wallet-address-input-mobile"
             type="text"
             value={inputAddress}
             onChange={(e) => setInputAddress(e.target.value)}
-            placeholder="Paste any Solana wallet address..."
+            placeholder="Paste Solana address or .sol domain..."
             className="min-w-0 flex-1 rounded-md border border-[#e7e5e4] bg-[#ffffff] px-3 py-1.5 font-mono-num text-[12px] text-[#18181b]"
           />
           <button
@@ -376,7 +522,7 @@ export function App() {
         </form>
 
         {errorMsg && (
-          <div className="mb-4 flex items-center justify-between gap-3 rounded-md border border-[#d6d3d1] bg-[#ffffff] px-4 py-3 text-[13px] text-[#18181b]">
+          <div className="no-print mb-4 flex items-center justify-between gap-3 rounded-md border border-[#d6d3d1] bg-[#ffffff] px-4 py-3 text-[13px] text-[#18181b]">
             <span>{errorMsg}</span>
             <button
               type="button"
@@ -388,33 +534,40 @@ export function App() {
           </div>
         )}
 
-        {digest && (digest.rpcDegradedNotes.length > 0 || digest.summary.txSkippedCount > 0 || isStale) && (
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#e7e5e4] bg-[#ffffff] px-4 py-2 text-[12px] text-[#52525b]">
-            <span>
-              {isStale
-                ? `Updating statement for ${shortAddr(walletAddress)} (${currency}, ${method}) — showing previous result until ready.`
-                : [
-                    ...digest.rpcDegradedNotes,
-                    digest.summary.txSkippedCount > 0
-                      ? `${digest.summary.txSkippedCount} of ${digest.summary.txScannedCount} recent transactions could not be fetched from public RPC.`
-                      : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-            </span>
-            {!isStale && (
-              <button
-                type="button"
-                onClick={() => loadDigest(walletAddress, currency, method, { refresh: true })}
-                className="pressable font-medium text-[#18181b] underline-offset-4 hover:underline"
-              >
-                Retry live fetch
-              </button>
-            )}
-          </div>
-        )}
+        {digest &&
+          (digest.rpcDegradedNotes.length > 0 ||
+            digest.summary.txSkippedCount > 0 ||
+            digest.meta.staleFallback ||
+            isStale) && (
+            <div className="no-print mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#e7e5e4] bg-[#ffffff] px-4 py-2 text-[12px] text-[#52525b]">
+              <span>
+                {isStale
+                  ? `Updating statement for ${walletAddress.endsWith('.sol') ? walletAddress : shortAddr(walletAddress)} (${currency}, ${method}) — showing previous result until ready.`
+                  : [
+                      digest.meta.staleFallback
+                        ? 'Showing persisted cached snapshot while upstream RPC/CoinGecko recovers.'
+                        : '',
+                      ...digest.rpcDegradedNotes,
+                      digest.summary.txSkippedCount > 0
+                        ? `${digest.summary.txSkippedCount} of ${digest.summary.txScannedCount} recent transactions could not be fetched from public RPC.`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+              </span>
+              {!isStale && (
+                <button
+                  type="button"
+                  onClick={() => loadDigest(walletAddress, currency, method, { refresh: true })}
+                  className="pressable font-medium text-[#18181b] underline-offset-4 hover:underline"
+                >
+                  Retry live fetch
+                </button>
+              )}
+            </div>
+          )}
 
-        {/* Unified Statement Sheet: Balance Summary Header + Chronological Activity Table */}
+        {/* Unified Statement Sheet: Balance Summary Header + Filter/Attribution Bar + Activity Table */}
         <section
           data-primary-surface="true"
           className="overflow-hidden rounded-lg border border-[#e7e5e4] bg-[#ffffff]"
@@ -435,9 +588,9 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => setSpamOpen(true)}
-                    className="inline-flex items-center gap-1 font-medium text-[#18181b] underline-offset-4 hover:underline"
+                    className="no-print inline-flex items-center gap-1 font-medium text-[#18181b] underline-offset-4 hover:underline"
                   >
-                    <ShieldCheck className="h-3.5 w-3.5 text-[#047857]" />
+                    <ShieldCheck className="h-3.5 w-3.5 text-[#52525b]" />
                     <span>
                       {digest.summary.hiddenSpamCount} hidden
                       {digest.summary.unqueriedHoldingsCount > 0
@@ -470,16 +623,18 @@ export function App() {
                     ? `${(digest.summary.realizedGainLossFiat || 0) > 0 ? '+' : ''}${fmtMoney(digest.summary.realizedGainLossFiat, sym, digest.currency)}`
                     : 'No matched disposals'}
                 </div>
-                <div className="mt-0.5 flex items-center justify-between gap-2 text-[12px] text-[#71717a]">
-                  <span className="truncate">
+                <div className="mt-0.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[12px] text-[#71717a]">
+                  <span>
                     {digest.summary.preWindowDisposalCount > 0
-                      ? `${digest.summary.preWindowDisposalCount} prior-window flagged`
-                      : 'Matched at settlement'}
+                      ? `${digest.summary.preWindowDisposalCount} prior-window`
+                      : digest.summary.holdingsUnavailableCount
+                        ? `${digest.summary.holdingsUnavailableCount} paused (RPC)`
+                        : 'Matched at settlement'}
                   </span>
                   <button
                     type="button"
                     onClick={() => setProofOpen(true)}
-                    className="inline-flex shrink-0 items-center gap-1 font-medium text-[#18181b] underline-offset-4 hover:underline"
+                    className="no-print inline-flex shrink-0 items-center gap-1 font-medium text-[#18181b] underline-offset-4 hover:underline"
                   >
                     <Database className="h-3 w-3" />
                     <span>API Proof ({digest.meta.proofs.length})</span>
@@ -489,7 +644,113 @@ export function App() {
             </div>
           )}
 
-          <div className="table-scroll">
+          {/* Compact Statement Toolbar: Lightweight 3-way filter + All-Viewport CoinGecko Attribution */}
+          <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-[#e7e5e4] bg-[#ffffff] px-5 py-2 text-[12px]">
+            <div role="group" aria-label="Filter statement rows" className="inline-flex items-center gap-1">
+              {(
+                [
+                  { id: 'ALL', label: `All (${allEntries.length})` },
+                  { id: 'REALIZED', label: `Realized (${realizedCount})` },
+                  { id: 'FLAGGED', label: `Flagged (${flaggedCount})` },
+                ] as { id: FilterMode; label: string }[]
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilterMode(tab.id)}
+                  className={`pressable rounded px-2 py-0.5 font-medium ${
+                    filterMode === tab.id
+                      ? 'bg-[#18181b] text-[#ffffff]'
+                      : 'text-[#52525b] hover:bg-[#f4f2ee] hover:text-[#18181b]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <a
+              href="https://www.coingecko.com/en/api"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-[#52525b] underline-offset-4 hover:text-[#18181b] hover:underline"
+            >
+              <span>Data by CoinGecko API</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+
+          {/* Mobile (<768px) Compact Two-Line Statement List — Zero Horizontal Scroll */}
+          <div className="mobile-statement-list divide-y divide-[#e7e5e4] md:hidden">
+            {loading && !digest ? (
+              <div className="px-4 py-12 text-center text-[13px] text-[#71717a]">
+                Reading Solana mainnet history and matching CoinGecko historical timestamps…
+              </div>
+            ) : digest && allEntries.length === 0 ? (
+              <div className="px-4 py-12 text-center text-[13px] text-[#71717a]">
+                {historyDegraded ? (
+                  <div className="space-y-2.5">
+                    <div>
+                      Solana RPC could not load transaction details for {walletDisplayLabel}
+                      {digest.summary.txSkippedCount > 0
+                        ? ` (${digest.summary.txSkippedCount} of ${digest.summary.txScannedCount} skipped)`
+                        : ''}
+                      .
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => loadDigest(walletAddress, currency, method, { refresh: true })}
+                      className="pressable rounded-md border border-[#d6d3d1] bg-[#ffffff] px-3 py-1.5 text-[12px] font-medium text-[#18181b]"
+                    >
+                      Retry history lookup
+                    </button>
+                  </div>
+                ) : (
+                  <>No recent confirmed transactions found for {walletDisplayLabel}. Try one of the live wallets above.</>
+                )}
+              </div>
+            ) : visibleEntries.length === 0 ? (
+              <div className="px-4 py-10 text-center text-[13px] text-[#71717a]">
+                No transactions match this filter.
+              </div>
+            ) : (
+              visibleEntries.map((entry) => (
+                <button
+                  key={entry.signature}
+                  type="button"
+                  onClick={() => setSelectedSignature(entry.signature)}
+                  className={`block w-full px-4 py-3 text-left transition-colors active:bg-[#f4f2ee] ${
+                    selectedSignature === entry.signature ? 'bg-[#f4f2ee]' : 'bg-[#ffffff]'
+                  } ${entry.kind === 'FAILED' ? 'opacity-60' : ''}`}
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="min-w-0 text-[13px] font-medium leading-[1.35] text-[#18181b]">
+                      {entry.plainTitle}
+                    </span>
+                    <span className="shrink-0 font-mono-num text-[13px] font-semibold text-[#18181b]">
+                      {fmtMoney(entry.valueThenFiat, sym, displayedCurrency)}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex items-baseline justify-between gap-2 text-[11.5px]">
+                    <span className="min-w-0 truncate text-[#71717a]">
+                      <span className="font-mono-num">{fmtShortDate(entry.timestampIso)}</span>
+                      {entry.venueLabel ? ` · ${entry.venueLabel}` : ''}
+                    </span>
+                    <span className="shrink-0 font-mono-num text-[#52525b]">
+                      Now {fmtMoney(entry.valueTodayFiat, sym, displayedCurrency)}
+                      {entry.driftPct !== null
+                        ? ` (${entry.driftPct > 0 ? '+' : ''}${entry.driftPct.toFixed(1)}%)`
+                        : ''}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[11.5px]">{renderBasisNote(entry)}</div>
+                </button>
+              ))
+            )}
+          </div>
+
+          {/* Desktop & Tablet (>=768px) Bank-Statement Table */}
+          <div className="desktop-statement-table table-scroll hidden md:block">
             <table className="statement-table">
               <thead>
                 <tr>
@@ -502,7 +763,7 @@ export function App() {
                     Value Today
                   </th>
                   <th scope="col">Cost Basis / Note</th>
-                  <th scope="col" className="w-8" aria-label="Details" />
+                  <th scope="col" className="no-print w-8" aria-label="Details" />
                 </tr>
               </thead>
               <tbody>
@@ -512,12 +773,18 @@ export function App() {
                       Reading Solana mainnet history and matching CoinGecko historical timestamps…
                     </td>
                   </tr>
-                ) : digest && digest.entries.length === 0 ? (
+                ) : digest && allEntries.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-16 text-center text-[#71717a]">
                       {historyDegraded ? (
                         <div className="space-y-2">
-                          <div>Solana RPC could not return transaction history for {shortAddr(digest.wallet)}.</div>
+                          <div>
+                            Solana RPC could not return transaction details for {walletDisplayLabel}
+                            {digest.summary.txSkippedCount > 0
+                              ? ` (${digest.summary.txSkippedCount} of ${digest.summary.txScannedCount} skipped)`
+                              : ''}
+                            .
+                          </div>
                           <button
                             type="button"
                             onClick={() => loadDigest(walletAddress, currency, method, { refresh: true })}
@@ -527,17 +794,30 @@ export function App() {
                           </button>
                         </div>
                       ) : (
-                        <>No recent confirmed transactions found for {shortAddr(digest.wallet)}. Try one of the live wallets above.</>
+                        <>No recent confirmed transactions found for {walletDisplayLabel}. Try one of the live wallets above.</>
                       )}
                     </td>
                   </tr>
+                ) : visibleEntries.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-12 text-center text-[#71717a]">
+                      No transactions in this statement window match the selected filter.
+                    </td>
+                  </tr>
                 ) : (
-                  (digest?.entries || []).map((entry) => (
+                  visibleEntries.map((entry) => (
                     <tr
                       key={entry.signature}
-                      data-selected={selectedEntry?.signature === entry.signature ? 'true' : 'false'}
-                      onClick={() => setSelectedEntry(entry)}
-                      className="ledger-row cursor-pointer"
+                      tabIndex={0}
+                      data-selected={selectedSignature === entry.signature ? 'true' : 'false'}
+                      onClick={() => setSelectedSignature(entry.signature)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedSignature(entry.signature);
+                        }
+                      }}
+                      className={`ledger-row cursor-pointer ${entry.kind === 'FAILED' ? 'opacity-60' : ''}`}
                     >
                       <td className="whitespace-nowrap font-mono-num text-[12px] text-[#71717a]">
                         {fmtShortDate(entry.timestampIso)}
@@ -547,6 +827,7 @@ export function App() {
                           {entry.plainTitle}
                         </div>
                         <div className="mt-0.5 font-mono-num text-[11px] text-[#71717a]">
+                          {entry.venueLabel ? `${entry.venueLabel} · ` : ''}
                           Fee {fmtMoney(entry.feeFiat, sym, displayedCurrency)}
                         </div>
                       </th>
@@ -562,8 +843,8 @@ export function App() {
                           </div>
                         )}
                       </td>
-                      <td className="text-[12px] text-[#52525b]">{entry.basisNote}</td>
-                      <td className="text-right text-[#a1a1aa]">
+                      <td className="text-[12px]">{renderBasisNote(entry)}</td>
+                      <td className="no-print text-right text-[#a1a1aa]">
                         <ChevronRight className="inline h-4 w-4" />
                       </td>
                     </tr>
@@ -590,7 +871,7 @@ export function App() {
             >
               Data by CoinGecko API
             </a>
-            <a href="/api/health" className="hover:text-[#18181b]">
+            <a href="/api/health" className="no-print hover:text-[#18181b]">
               /api/health
             </a>
           </div>
@@ -599,10 +880,12 @@ export function App() {
 
       <ReceiptDrawer
         entry={selectedEntry}
+        walletLabel={walletDisplayLabel}
+        shareUrl={receiptShareUrl}
         currency={displayedCurrency}
         currencySymbol={sym}
         method={displayedMethod}
-        onClose={() => setSelectedEntry(null)}
+        onClose={() => setSelectedSignature(null)}
       />
 
       <SpamDrawer
@@ -620,6 +903,9 @@ export function App() {
         onOpenChange={setProofOpen}
         proofs={digest?.meta.proofs || []}
         generatedAt={digest?.meta.generatedAt || null}
+        fromWalletCache={Boolean(digest?.meta.fromWalletCache)}
+        staleFallback={Boolean(digest?.meta.staleFallback)}
+        revalidating={Boolean(digest?.meta.revalidating)}
       />
     </div>
   );

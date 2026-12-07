@@ -1,5 +1,6 @@
 services:
   clearbasis:
+    image: clearbasis-consumer:1.2.0
     build: .
     container_name: clearbasis-consumer
     restart: unless-stopped
@@ -9,3 +10,9 @@ services:
       - .env
     environment:
       - PORT=8443
+      - SNAPSHOT_CACHE_PATH=/data/clearbasis-snapshots.json
+    volumes:
+      - clearbasis-cache:/data
+
+volumes:
+  clearbasis-cache:

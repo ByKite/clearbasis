@@ -33,8 +33,8 @@ export function SpamDrawer({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-[#18181b]/25 backdrop-blur-[1px]" />
-        <Dialog.Content className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[500px] flex-col border-l border-[#e7e5e4] bg-[#ffffff] text-[#18181b] shadow-2xl">
+        <Dialog.Overlay className="no-print fixed inset-0 z-40 bg-[#18181b]/25 backdrop-blur-[1px]" />
+        <Dialog.Content className="no-print fixed inset-y-0 right-0 z-50 flex w-full max-w-[500px] flex-col border-l border-[#e7e5e4] bg-[#ffffff] text-[#18181b] shadow-2xl">
           <div className="flex items-start justify-between gap-4 border-b border-[#e7e5e4] px-6 py-5">
             <div>
               <Dialog.Title className="m-0 text-[17px] font-semibold tracking-[-0.02em]">
